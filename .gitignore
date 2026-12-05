@@ -1,0 +1,12 @@
+# data and generated outputs (re-creatable; ~450 MB)
+data/
+results/
+# hand labels ARE committed: labels/
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+.ipynb_checkpoints/
+_to_delete/

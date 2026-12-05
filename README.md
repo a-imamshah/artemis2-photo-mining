@@ -1,0 +1,179 @@
+# Mining the Artemis II Crew Photo Archive
+
+Unsupervised clustering and pattern mining of the **10,329 handheld Nikon photos** taken by the
+Artemis II crew (April 2026), released by NASA in the Planetary Data System in October 2026.
+
+Without using any labels, the pipeline groups the photos into scene types, links each group to the
+camera settings the crew used, finds photo bursts, and places everything on the mission timeline.
+A small hand-labeled set (448 images) is used only to check the results.
+
+![Map of all photos, colored by cluster](docs/figures/fig_map.png)
+
+## Pipeline
+
+```mermaid
+flowchart LR
+    A[Crew photos<br/>10,329 PNGs + labels] --> B[Thumbnails<br/>512 px]
+    B --> C[Embeddings<br/>SigLIP / CLIP / DINOv2]
+    C --> D[Clustering<br/>k-means + HDBSCAN]
+    M[Metadata<br/>time, focal, ISO, camera] --> E
+    D --> E[Pattern mining<br/>profiles, rules, bursts]
+    E --> F[Findings]
+    H[Hand labels<br/>448 images] -. check .-> D
+    H -. check .-> Z[Zero-shot scene tags]
+    Z --> E
+```
+
+| Step | Script | Runs on | Output |
+|---|---|---|---|
+| 1 | `src/01_download.py` | Kaggle | 512 px thumbnails + browse labels → `data/raw/` |
+| 2 | `src/03_embed.py` | Kaggle (GPU) | SigLIP / CLIP / DINOv2 embeddings → `data/processed/embeddings/` |
+| 3 | `src/02_prepare.py` | local | `metadata.csv`: camera settings, weak scene class, image-quality flags |
+| 4 | `src/04_cluster.py` | local | k-means + HDBSCAN per model and k, maps, cluster thumbnail grids |
+| 5 | `src/label_tool.py` | local | hand labels → `labels/hand_labels.csv` |
+| 6 | `src/05_mine.py` | local | zero-shot tags, cluster profiles, statistical tests, association rules |
+| 7 | `src/06_bursts.py` | local | burst / sequence mining, sensitivity grid, timeline |
+| 8 | `src/07_evaluate.py` | local | clustering and scene-tag quality against the hand labels |
+| 9 | `src/08_paper.py` | local | paper figures (PDF + PNG) and LaTeX tables |
+
+## Results
+
+### Data
+- 10,329 browse images: 7,559 from two Nikon D5 cameras, 2,770 from a Nikon Z9.
+- 82% were taken on flight day 6, the lunar flyby.
+- 892 frames (8.6%) are flagged `low_signal` (mostly sensor noise or empty frames; flagged, never deleted).
+
+### Clustering quality (k-means, against 448 hand labels)
+
+| Model | k | Silhouette | Purity | NMI | ARI |
+|---|---|---|---|---|---|
+| CLIP | 6 | 0.240 | 0.605 | 0.529 | 0.393 |
+| **CLIP** | **10** | 0.227 | 0.737 | **0.601** | 0.402 |
+| CLIP | 15 | 0.243 | 0.748 | 0.570 | 0.291 |
+| DINOv2 | 6 | 0.274 | 0.647 | 0.565 | **0.542** |
+| DINOv2 | 10 | 0.246 | 0.703 | 0.565 | 0.374 |
+| DINOv2 | 15 | 0.265 | 0.719 | 0.557 | 0.314 |
+| SigLIP | 6 | 0.246 | 0.609 | 0.546 | 0.484 |
+| SigLIP | 10 | 0.237 | 0.676 | 0.548 | 0.384 |
+| SigLIP | 15 | 0.238 | 0.721 | 0.559 | 0.285 |
+
+The silhouette score is flat (0.23–0.27) for every k, so k is chosen by agreement with the hand
+labels and by how interpretable the clusters are. **CLIP with k = 10** is used for all mining results.
+
+### The ten clusters (CLIP, k = 10)
+
+| # | Cluster | Images | Focal (mm) | ISO | Nikon Z9 | Main day | Zero-shot tag | Low signal |
+|---|---|---|---|---|---|---|---|---|
+| 0 | Telephoto lunar surface | 1,930 | 400 | 400 | 15% | FD6 | Moon close-up (90%) | 2% |
+| 1 | Eclipse: corona and crescents | 1,194 | 110 | 6400 | 21% | FD6 | Moon limb/terminator (52%) | 0% |
+| 2 | Crew and cabin | 293 | 35 | 5000 | 36% | FD6 | cabin/crew (82%) | 0% |
+| 3 | Noise and empty frames | 930 | 80 | 6400 | 35% | FD6 | junk (56%) | 81% |
+| 4 | Earthset over lunar limb | 971 | 195 | 400 | 14% | FD6 | Moon disk (52%) | 0% |
+| 5 | Earth during departure | 873 | 350 | 400 | 0% | FD2 | Earth (98%) | 0% |
+| 6 | Z9 wide-angle sequence | 921 | 35 | 400 | 100% | FD6 | Moon limb/terminator (94%) | 0% |
+| 7 | Faint mixed dark scenes | 838 | 57 | 6400 | 38% | FD6 | junk (41%) | 12% |
+| 8 | Whole Moon from a distance | 541 | 400 | 400 | 31% | FD4 | Moon disk (78%) | 0% |
+| 9 | Moon disk and limb, mid zoom | 1,838 | 270 | 400 | 13% | FD6 | Moon disk (64%) | 0% |
+
+The clusters follow both the subject and the shooting situation: Moon photos split by distance and
+zoom (clusters 0, 4, 8, 9), Earth by mission phase (5 = departure, 4 = Earthset), and one cluster is a
+single automated Nikon Z9 sequence (6).
+
+![Most typical photos per cluster](docs/figures/fig_examples.png)
+
+### Clusters vs. camera settings
+
+All differences are significant (p < 0.001, n = 10,329), so effect sizes are reported:
+
+| Variable | Effect size |
+|---|---|
+| Image quality | Cramér's V = 0.76 |
+| ISO | ε² = 0.60 |
+| Camera (D5 / Z9) | Cramér's V = 0.57 |
+| Focal length | ε² = 0.43 |
+| Flight day / flight-plan activity | Cramér's V = 0.39 / 0.38 |
+
+### Association rules: scene → camera setting
+
+Scene items come from zero-shot SigLIP tags; the strongest rule per scene is shown.
+
+| Scene | Camera setting | Support | Confidence | Lift |
+|---|---|---|---|---|
+| star field | Nikon D5, ISO 1601–6400 | 0.043 | 0.69 | 5.60 |
+| cabin / crew | focal < 50 mm | 0.023 | 1.00 | 3.97 |
+| eclipse | Nikon Z9, focal < 50 mm | 0.025 | 0.69 | 3.43 |
+| Moon close-up | focal ≥ 300 mm, ISO ≤ 400 | 0.187 | 0.75 | 2.12 |
+| Earth | Nikon D5, ISO ≤ 400 | 0.088 | 0.82 | 1.50 |
+| Moon disk | exposure ≤ 1/1000 s, ISO ≤ 400 | 0.164 | 0.69 | 1.34 |
+
+### Bursts and the flyby timeline
+
+Consecutive shots from the same camera form a burst when the gap is ≤ 10 s and the cosine
+similarity of their SigLIP embeddings is ≥ 0.85. With these settings, 93.7% of images belong to 1,025 bursts (median size 3,
+largest 344). Stricter similarity splits these into more, shorter bursts (similarity 0.95: 1,864 bursts);
+the full grid is in `results/tables/bursts_sensitivity.csv`.
+
+![Flight day 6 timeline](docs/figures/fig_timeline.png)
+
+### Checks against the hand labels
+
+Scene tags are needed for every image to mine rules; three sources were compared on the 448 hand-labeled images:
+
+| Scene-tag source | Accuracy | Accuracy (reweighted) | Macro-F1 |
+|---|---|---|---|
+| Zero-shot SigLIP (used for the rules) | **0.645** | **0.623** | **0.587** |
+| LLM-generated annotations | 0.623 | 0.611 | 0.547 |
+| Zero-shot CLIP | 0.618 | 0.602 | 0.552 |
+| Supervised reference (logistic regression on DINOv2, 5-fold CV) | 0.788 | – | 0.734 |
+
+The `low_signal` quality flag finds 61% of hand-labeled junk frames (precision 0.52); most of its
+other hits are sparse star fields.
+
+## Reproducing
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+1. **Download and embed (Kaggle).** Run `src/01_download.py` (internet on) and then `src/03_embed.py`
+   (GPU) in a Kaggle notebook. Unzip the outputs into `data/raw/` and `data/processed/embeddings/`.
+2. **Annotations.** Place the annotation table at `data/external/artemis2_image_annotations.csv`
+   (camera settings and LLM-generated scene tags, used as metadata and weak labels only).
+3. **Run locally:**
+
+```bash
+python src/02_prepare.py --verify 20     # metadata + spot-check of camera settings against PDS labels
+python src/04_cluster.py --k 10          # also --k 6, --k 15; runs never overwrite each other
+python src/label_tool.py                 # hand labels (already in labels/)
+python src/05_mine.py --parts zeroshot
+python src/05_mine.py --model clip --run k10
+python src/06_bursts.py --cluster-model clip --run k10
+python src/07_evaluate.py
+python src/08_paper.py                   # figures + LaTeX tables in results/paper/
+```
+
+## Repository layout
+
+```
+src/                 pipeline scripts (01–08, label_tool)
+labels/              hand labels (448 images) and the fixed labeling sample
+docs/figures/        README figures (generated by 08_paper.py)
+data/                not in git: raw/, processed/, external/
+results/             not in git: tables/, figures/, paper/
+```
+
+## Limitations
+
+- Colors in the PDS browse images are not calibrated.
+- Camera settings come from an annotation table derived from the PDS labels; `--verify` spot-checks them.
+- Ground truth comes from a single annotator (448 images); the Moon close-up vs. limb boundary is fuzzy.
+- Some clusters reflect the camera and lens as well as the subject (e.g. the Z9 wide-angle sequence).
+
+## Data and credits
+
+- **Data:** Artemis II Lunar Science Team (2026). *Artemis II Crew Camera Data Bundle*, Planetary Data
+  System (PDS) Cartography and Imaging Sciences (CIS) Node. https://doi.org/10.17189/x52v-tb80
+- **Image credit:** NASA/Artemis II Crew.
+- **Annotations:** image annotation table by COLLEAGUE_NAME.
+- **AI assistance:** code, figures and documentation were developed with assistance from Claude Opus 5.5 (Anthropic).

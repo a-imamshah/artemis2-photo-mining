@@ -1,0 +1,16 @@
+# core (02_prepare, 04_cluster, 05_mine profile/rules, 06_bursts, 07_evaluate, label_tool)
+numpy
+pandas
+scipy
+scikit-learn>=1.3
+matplotlib
+pillow
+tabulate
+requests
+# recommended: UMAP for HDBSCAN space and 2-d maps (otherwise PCA / t-SNE fallbacks)
+umap-learn
+# zero-shot tagging (05_mine.py --parts zeroshot) and the Kaggle scripts 01/03
+torch
+transformers
+sentencepiece   # SigLIP tokenizer
+protobuf
