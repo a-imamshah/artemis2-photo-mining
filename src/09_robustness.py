@@ -35,6 +35,7 @@ TAB = ROOT / "results" / "tables"
 LAB = ROOT / "labels"
 
 MODELS = ["siglip", "clip", "dinov2", "handcrafted"]
+MODELS += [m for m in ("jina_img",) if (ROOT / "data" / "processed" / "embeddings" / f"emb_{m}.npy").exists()]
 KS = [6, 10, 15]
 SEEDS = range(10)
 N_BOOT = 1000

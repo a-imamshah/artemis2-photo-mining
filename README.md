@@ -36,6 +36,7 @@ flowchart LR
 | 8 | `src/07_evaluate.py` | local | clustering and scene-tag quality against the hand labels |
 | 9 | `src/08_paper.py` | local | paper figures (PDF + PNG) and LaTeX tables |
 | 10 | `src/09_robustness.py` | local | seed stability, bootstrap CIs, hand-crafted baseline, camera-confound check |
+| 11 | `src/10_search.py` | local | bridge to the Artemis II image search: Jina vectors, facets, search evaluation |
 
 ## Results
 
@@ -57,9 +58,13 @@ flowchart LR
 | SigLIP | 6 | 0.246 | 0.609 | 0.546 | 0.484 |
 | SigLIP | 10 | 0.237 | 0.676 | 0.548 | 0.384 |
 | SigLIP | 15 | 0.238 | 0.721 | 0.559 | 0.285 |
+| **Jina v5 image** | **10** | – | **0.746** | **0.631** | **0.549** |
 
 The silhouette score is flat (0.23–0.27) for every k, so k is chosen by agreement with the hand
-labels and by how interpretable the clusters are. **CLIP with k = 10** is used for all mining results.
+labels and by how interpretable the clusters are. **CLIP with k = 10** is used for the mining results
+below. The image-only Jina v5 vectors from the [search index](#search) cluster best of all models
+(ARI 0.549 [0.494, 0.618] vs. 0.402 [0.367, 0.455] for CLIP) and are not tied to the camera (see
+Robustness).
 
 ### The ten clusters (CLIP, k = 10)
 
@@ -142,6 +147,7 @@ strength and orientation histograms) scores far lower than any foundation-model 
 | CLIP | 0.597 ± 0.009 | 0.397 ± 0.016 | 0.93 |
 | DINOv2 | 0.561 ± 0.002 | 0.372 ± 0.001 | 0.99 |
 | SigLIP | 0.555 ± 0.009 | 0.392 ± 0.010 | 0.90 |
+| Jina v5 image | 0.628 ± 0.005 | 0.544 ± 0.008 | 0.95 |
 | Hand-crafted | 0.310 ± 0.006 | 0.111 ± 0.007 | 0.81 |
 
 Bootstrap 95% CIs (CLIP k = 10): purity 0.737 [0.696, 0.777], NMI 0.601 [0.579, 0.651],
@@ -152,10 +158,42 @@ for the embeddings), and label-agreement scores vary by at most ±0.02.
 
 **Camera confound.** Re-clustering only the Nikon D5 images (312 labeled) keeps the scene structure for
 SigLIP (NMI 0.526 → 0.530) and DINOv2 (0.538 → 0.540); CLIP drops (0.579 → 0.511), so part of CLIP's
-advantage comes from camera and lens cues such as the Z9 wide-angle sequence.
+advantage comes from camera and lens cues such as the Z9 wide-angle sequence. Jina v5 image vectors
+improve on D5-only images (NMI 0.615 → 0.665).
 
 The `low_signal` quality flag finds 61% of hand-labeled junk frames (precision 0.52); most of its
 other hits are sparse star fields.
+
+## Search
+
+The project is combined with [Artemis II image search](https://github.com/atalaydenknalbant/artemis-ii-image-search),
+which indexes the same photographs with Jina v5 embeddings (image only, annotation text only, and
+image + annotation encoded jointly) and searches them in the browser. `src/10_search.py` imports that
+index by NASA ID and connects the two parts:
+
+- **Mining → search.** `search_facets.csv` gives each photo its cluster, scene tag, quality flag and
+  burst. Removing `low_signal` frames and keeping one frame per burst turns an average of 6–7 distinct
+  shots in a top-10 result list into 10.
+- **Search → mining.** The Jina image vectors become the strongest clustering model (above).
+- **Evaluation.** Text-to-image retrieval of each scene class on the 448 hand-labeled images
+  (same prompts as the zero-shot tagging):
+
+| Index | mAP [95% CI] | Mean P@10 | Zero-shot accuracy |
+|---|---|---|---|
+| SigLIP (image) | 0.609 [0.577, 0.646] | 0.688 | 0.645 |
+| CLIP (image) | 0.566 [0.534, 0.601] | 0.638 | 0.618 |
+| Jina v5 image | 0.577 [0.539, 0.630] | 0.688 | 0.525 |
+| Jina v5 annotation text* | 0.602 [0.564, 0.649] | 0.700 | 0.625 |
+| Jina v5 joint* | 0.638 [0.600, 0.682] | 0.688 | 0.647 |
+
+\* These indexes include the LLM-drafted annotations. The joint index scores highest, but its
+confidence interval overlaps SigLIP's, and it is strongest on classes that are hard to see in the
+pixels (whole Moon disk, star fields, empty frames) while SigLIP is best on Earth.
+
+**Bursts vs. sequences.** The search groups near-identical exposures into 1,225 sequences over our
+images. 79% of them fall inside a single one of our 1,025 bursts, but our bursts are coarser
+(adjusted Rand index 0.37 between the two groupings): the 10 s time gap chains separate sequences
+together.
 
 ## Reproducing
 
@@ -180,12 +218,17 @@ python src/06_bursts.py --cluster-model clip --run k10
 python src/07_evaluate.py
 python src/08_paper.py                   # figures + LaTeX tables in results/paper/
 python src/09_robustness.py              # robustness checks
+
+# search bridge (clone the search repo next to this one)
+git clone https://github.com/atalaydenknalbant/artemis-ii-image-search ../artemis-ii-image-search
+python src/10_search.py --parts import compare facets queries search
+python src/04_cluster.py --models jina_img jina_text jina_joint --k 10
 ```
 
 ## Repository layout
 
 ```
-src/                 pipeline scripts (01–09, label_tool)
+src/                 pipeline scripts (01–10, label_tool)
 labels/              hand labels (448 images) and the fixed labeling sample
 docs/figures/        README figures (generated by 08_paper.py)
 data/                not in git: raw/, processed/, external/
@@ -206,5 +249,9 @@ results/             not in git: tables/, figures/, paper/
 - **Data:** Artemis II Lunar Science Team (2026). *Artemis II Crew Camera Data Bundle*, Planetary Data
   System (PDS) Cartography and Imaging Sciences (CIS) Node. https://doi.org/10.17189/x52v-tb80
 - **Image credit:** NASA/Artemis II Crew.
-- **Annotations:** image annotation table by COLLEAGUE_NAME.
-- **AI assistance:** code, figures and documentation were developed with assistance from Claude Opus 5.5 (Anthropic).
+- **Annotations and image search:** Atalay ([atalaydenknalbant](https://github.com/atalaydenknalbant))
+  prepared the image annotation table (camera settings, descriptions and tags; human-reviewed LLM
+  drafts) and built [Artemis II image search](https://github.com/atalaydenknalbant/artemis-ii-image-search),
+  whose Jina v5 index and exposure sequences are used in `src/10_search.py`.
+- **AI assistance:** Claude Opus 5.5 (Anthropic) assisted with the code, analysis scripts, figures and
+  documentation of this repository.
