@@ -1,5 +1,11 @@
 # Mining the Artemis II Crew Photo Archive
 
+**Authors:** Ahmed Imam Shah ([a-imamshah](https://github.com/a-imamshah)) and Atalay
+([atalaydenknalbant](https://github.com/atalaydenknalbant)). Ahmed: mining pipeline, clustering,
+evaluation. Atalay: image annotations and [Artemis II image search](https://github.com/atalaydenknalbant/artemis-ii-image-search).
+Code, figures and documentation were developed with assistance from Claude Opus 5.5 (Anthropic).
+See [Data and credits](#data-and-credits).
+
 Unsupervised clustering and pattern mining of the **10,329 handheld Nikon photos** taken by the
 Artemis II crew (April 2026), released by NASA in the Planetary Data System in October 2026.
 
@@ -12,17 +18,27 @@ A small hand-labeled set (448 images) is used only to check the results.
 ## Pipeline
 
 ```mermaid
-flowchart LR
-    A[Crew photos<br/>10,329 PNGs + labels] --> B[Thumbnails<br/>512 px]
-    B --> C[Embeddings<br/>SigLIP / CLIP / DINOv2]
-    C --> D[Clustering<br/>k-means + HDBSCAN]
-    M[Metadata<br/>time, focal, ISO, camera] --> E
-    D --> E[Pattern mining<br/>profiles, rules, bursts]
-    E --> F[Findings]
-    H[Hand labels<br/>448 images] -. check .-> D
-    H -. check .-> Z[Zero-shot scene tags]
-    Z --> E
+flowchart TD
+    A[PDS crew photos<br/>10,329 images] --> B[Embeddings, Kaggle<br/>SigLIP / CLIP / DINOv2]
+    A --> J[Jina v5 index<br/>image / text / joint]
+    N[Annotations<br/>camera settings, tags] --> M[Metadata + quality flags]
+    B --> D[Clustering<br/>k-means + HDBSCAN]
+    J -. image vectors .-> D
+    M --> E[Pattern mining<br/>profiles, rules, bursts]
+    D --> E
+    J --> S[Search<br/>browser + rerankers]
+    E --> G[Bridge: 10_search.py<br/>facets, burst dedup]
+    S --> G
+    H[Hand labels<br/>448 images] -. check .-> V[Evaluation<br/>clustering, tags, search, robustness]
+    G --> V
+
+    classDef mine fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef search fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    class B,D,E,M mine
+    class J,S,N search
 ```
+
+Green: mining (Ahmed). Purple: annotations and search (Atalay).
 
 | Step | Script | Runs on | Output |
 |---|---|---|---|
