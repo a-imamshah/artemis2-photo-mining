@@ -10,3 +10,11 @@ venv/
 .DS_Store
 .ipynb_checkpoints/
 _to_delete/
+
+# the image search repo is cloned next to this one; never commit it here
+artemis-ii-image-search/
+# local model caches and editor settings
+.cache/
+.vscode/
+.idea/
+*.swp

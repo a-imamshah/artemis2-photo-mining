@@ -27,15 +27,17 @@ flowchart TD
     M --> E[Pattern mining<br/>profiles, rules, bursts]
     D --> E
     J --> S[Search<br/>browser + rerankers]
-    E --> G[Bridge: 10_search.py<br/>facets, burst dedup]
-    S --> G
+    D --> R[Cluster-routed search<br/>+ automatic cluster names]
+    S --> R
+    E --> G[Facets, burst dedup]
+    R --> G
     H[Hand labels<br/>448 images] -. check .-> V[Evaluation<br/>clustering, tags, search, robustness]
     G --> V
 
     classDef mine fill:#E1F5EE,stroke:#0F6E56,color:#085041
     classDef search fill:#EEEDFE,stroke:#534AB7,color:#3C3489
     class B,D,E,M mine
-    class J,S,N search
+    class J,S,N,R search
 ```
 
 Green: mining (Ahmed). Purple: annotations and search (Atalay).
@@ -52,7 +54,7 @@ Green: mining (Ahmed). Purple: annotations and search (Atalay).
 | 8 | `src/07_evaluate.py` | local | clustering and scene-tag quality against the hand labels |
 | 9 | `src/08_paper.py` | local | paper figures (PDF + PNG) and LaTeX tables |
 | 10 | `src/09_robustness.py` | local | seed stability, bootstrap CIs, hand-crafted baseline, camera-confound check |
-| 11 | `src/10_search.py` | local | bridge to the Artemis II image search: Jina vectors, facets, search evaluation |
+| 11 | `src/10_search.py` | local | Jina vectors from the image search, facets, search evaluation, cluster-routed search, automatic cluster names |
 
 ## Results
 
@@ -211,6 +213,43 @@ images. 79% of them fall inside a single one of our 1,025 bursts, but our bursts
 (adjusted Rand index 0.37 between the two groupings): the 10 s time gap chains separate sequences
 together.
 
+**Cluster-routed search.** The mined clusters double as a search index: a query is compared with
+the 10 cluster centres (Jina joint vectors of the Jina image clusters), and only the photos in the
+closest clusters are ranked. Random groups of the same sizes are the control.
+
+| Clusters searched | Photos scored | mAP | Gain over full search [95% CI] | Top 10 same as full search | mAP, random groups |
+|---|---|---|---|---|---|
+| 1 | 11% | **0.773** | +0.135 [0.105, 0.166] | 84% | 0.396 |
+| 2 | 18% | 0.721 | +0.083 [0.060, 0.106] | 94% | 0.351 |
+| 3 | 30% | 0.659 | +0.021 [0.010, 0.032] | 96% | 0.358 |
+| 10 (full search) | 100% | 0.638 | – | – | 0.638 |
+
+Searching the closest 1–3 clusters scores 11–30% of the photos and raises mAP, because the cluster
+removes look-alike photos of other scenes; random groups lose most of the accuracy, so the gain comes
+from the mined structure. Routing with the image-only vectors helps much less (0.610 vs. 0.577 mAP at
+one cluster).
+
+**Automatic cluster names.** Each Jina image cluster is named by its most distinctive annotation tags
+(class-based TF-IDF) and by the scene query closest to its centre:
+
+| Cluster | Photos | Auto name | Auto class | Hand-label majority |
+|---|---|---|---|---|
+| 1 | 2,728 | close view of lunar terrain, lunar highlands, overlapping craters | Moon close-up | Moon close-up |
+| 5 | 1,856 | highlands, lunar maria, gibbous Moon | Moon close-up | Moon disk |
+| 9 | 1,550 | cratered wedge, diagonal cutoff, partly obscured Moon | Moon limb/terminator | Moon limb/terminator |
+| 3 | 806 | Earth, waxing crescent Earth as seen from Orion, partly occulted Earth | Earth | Earth |
+| 7 | 792 | Sun, solar corona, solar eclipse | eclipse | eclipse |
+| 4 | 736 | recurring sensor specks, low light, solar corona | eclipse | star field |
+| 2 | 707 | Sun, solar eclipse, solar glow | eclipse | eclipse |
+| 8 | 523 | planetary limb, cloud bands, Earth cloud patterns | Earth | Earth |
+| 0 | 325 | faint field, sensor grain, short exposure | eclipse | junk |
+| 6 | 306 | Orion cabin, Jeremy Hansen, Reid Wiseman | cabin/crew | cabin/crew |
+
+The automatic class matches the hand-label majority in 7 of 10 clusters; the misses are noise and
+faint frames and the Moon disk vs. close-up boundary. Labeling each photo with its cluster's class
+(accuracy 0.607) does not beat per-photo zero-shot tagging (0.647), so the names are used to describe
+clusters, not as a classifier.
+
 ## Reproducing
 
 ```bash
@@ -237,8 +276,9 @@ python src/09_robustness.py              # robustness checks
 
 # search bridge (clone the search repo next to this one)
 git clone https://github.com/atalaydenknalbant/artemis-ii-image-search ../artemis-ii-image-search
-python src/10_search.py --parts import compare facets queries search
+python src/10_search.py --parts import compare facets queries
 python src/04_cluster.py --models jina_img jina_text jina_joint --k 10
+python src/10_search.py --parts search route name
 ```
 
 ## Repository layout

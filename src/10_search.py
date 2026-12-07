@@ -17,12 +17,17 @@
             accuracy of each; and on the full collection, how many top-10 results are low-signal
             or repeats of one burst, before and after the facet filters
               -> results/tables/search_eval*.csv, results/search_summary.md
+  route     cluster-routed search: rank only the photos in the clusters closest to the query;
+            mAP and photos scored per number of clusters probed, against random groups
+              -> results/tables/search_routing.csv
+  name      automatic cluster names: distinctive annotation tags and the nearest class query
+              -> results/tables/cluster_auto_names_*.csv
 
 Usage
   git clone https://github.com/atalaydenknalbant/artemis-ii-image-search ../artemis-ii-image-search
   python src/10_search.py --parts import compare facets
   python src/04_cluster.py --models jina_img jina_text jina_joint --k 10
-  python src/10_search.py --parts queries search
+  python src/10_search.py --parts queries search route name
 """
 
 import argparse
@@ -272,10 +277,143 @@ def search_part(n_boot=1000):
     print("\n".join(lines))
 
 
+# ---------------------------------------------------------------- route (idea A)
+def centroids(X, labels, k):
+    C = np.stack([X[labels == c].mean(0) for c in range(k)])
+    return C / np.linalg.norm(C, axis=1, keepdims=True)
+
+
+def route_part(cluster_model="jina_img", run="k10", n_random=20):
+    """Cluster-routed search: score the query against the cluster centroids, then rank only the
+    photos in the p best clusters. Compared with full search and with random groups of equal sizes."""
+    cls = list(prompts())
+    q = np.load(PROC / "jina_queries.npz")["queries"]
+    lab = pd.read_csv(TAB / f"clusters_{cluster_model}_{run}.csv").sort_values("row")["kmeans"].to_numpy()
+    k = lab.max() + 1
+    gt = hand_labels()
+    rows, y = gt["row"].to_numpy(), gt["label"].to_numpy()
+    rng = np.random.default_rng(0)
+    rand_labels = [rng.permutation(lab) for _ in range(n_random)]     # same group sizes, no structure
+
+    def evaluate(S, groups, C_of, p):
+        """mAP on labeled images, share of photos scored, overlap with the full top 10 (all photos)."""
+        aps, scored, overlap = [], [], []
+        for j, c in enumerate(cls):
+            probe = np.argsort(-(C_of @ q[j]))[:p]
+            inside = np.isin(groups, probe)
+            s = np.where(inside, S[:, j], -np.inf)
+            sl = s[rows]
+            if (y == c).sum():
+                order = np.lexsort((-S[rows, j], -sl))          # unprobed photos go last
+                aps.append(average_precision((y[order] == c).astype(int)))
+            scored.append(inside.mean())
+            if c != "junk":
+                full10 = set(np.argsort(-S[:, j])[:10])
+                overlap.append(len(full10 & set(np.argsort(-s)[:10])) / 10)
+        return np.nanmean(aps), np.mean(scored), np.mean(overlap)
+
+    out = []
+    for index in ("jina_joint", "jina_img"):
+        X = np.load(EMB / f"emb_{index}.npy")
+        S = X @ q.T
+        C = centroids(X, lab, k)
+        CR = [centroids(X, r, k) for r in rand_labels]
+        full_map = evaluate(S, lab, C, k)[0]
+        for p in range(1, k + 1):
+            m, sc, ov = evaluate(S, lab, C, p)
+            r = np.array([evaluate(S, rl, cr, p) for rl, cr in zip(rand_labels, CR)])
+            out.append({"index": index, "clusters_probed": p, "photos_scored": sc,
+                        "mAP": m, "mAP_share_of_full": m / full_map, "top10_overlap_with_full": ov,
+                        "random_groups_mAP": r[:, 0].mean(), "random_groups_top10_overlap": r[:, 2].mean()})
+    res = pd.DataFrame(out)
+
+    # bootstrap CI of the mAP gain over full search (resampling the labeled photos)
+    X = np.load(EMB / "emb_jina_joint.npy")
+    S, C = X @ q.T, centroids(X, lab, k)
+
+    def map_on(idx, p):
+        yy, rr = y[idx], rows[idx]
+        v = []
+        for j, c in enumerate(cls):
+            if not (yy == c).sum():
+                continue
+            probe = np.argsort(-(C @ q[j]))[:p]
+            s = np.where(np.isin(lab[rr], probe), S[rr, j], -np.inf)
+            order = np.lexsort((-S[rr, j], -s))
+            v.append(average_precision((yy[order] == c).astype(int)))
+        return np.nanmean(v)
+    boots = [rng.integers(0, len(y), len(y)) for _ in range(1000)]
+    for p in (1, 2, 3):
+        d = np.array([map_on(b, p) - map_on(b, k) for b in boots])
+        i = (res["index"] == "jina_joint") & (res["clusters_probed"] == p)
+        res.loc[i, "gain_vs_full_lo"], res.loc[i, "gain_vs_full_hi"] = np.percentile(d, [2.5, 97.5])
+    res.to_csv(TAB / "search_routing.csv", index=False)
+    print(res.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+    return res
+
+
+# ---------------------------------------------------------------- name (idea B)
+def name_part(cluster_model="jina_img", run="k10", n_tags=3):
+    """Name each cluster without a person: (1) its most distinctive annotation tags (class-based
+    TF-IDF over the visual tags), (2) the scene class whose text query is closest to the cluster's
+    centroid in the joint image+text space. Checked against the hand labels."""
+    from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
+    cls = list(prompts())
+    q = np.load(PROC / "jina_queries.npz")["queries"]
+    meta = pd.read_csv(PROC / "metadata.csv").sort_values("row")
+    lab = pd.read_csv(TAB / f"clusters_{cluster_model}_{run}.csv").sort_values("row")["kmeans"].to_numpy()
+    k = lab.max() + 1
+
+    # (1) distinctive tags: tag frequency in the cluster x log(k / number of clusters using the tag)
+    tags = meta["visual_tags"].fillna("").map(
+        lambda t: {x.strip().removeprefix("visual:") for x in t.split("|") if x.strip()})
+    counts = [pd.Series([t for ts in tags[lab == c] for t in ts]).value_counts() / (lab == c).sum()
+              for c in range(k)]
+    df = pd.concat(counts, axis=1, keys=range(k)).fillna(0)
+    idf = np.log(k / (df > 0.05).sum(axis=1).clip(lower=1))
+    tfidf = df.mul(idf, axis=0)
+
+    # (2) closest class query to the cluster centroid
+    J = np.load(EMB / "emb_jina_joint.npy")
+    C = centroids(J, lab, k)
+    auto_class = np.array(cls)[(C @ q.T).argmax(1)]
+
+    gt = hand_labels()
+    g = gt.assign(cluster=lab[gt["row"]])
+    rows = []
+    for c in range(k):
+        h = g[g["cluster"] == c]["label"]
+        rows.append({"cluster": c, "size": int((lab == c).sum()),
+                     "auto_name": ", ".join(tfidf[c].sort_values(ascending=False).index[:n_tags]),
+                     "auto_class": auto_class[c],
+                     "hand_majority": h.mode().iloc[0] if len(h) else "",
+                     "hand_majority_share": h.value_counts(normalize=True).iloc[0] if len(h) else np.nan,
+                     "labeled": len(h)})
+    names = pd.DataFrame(rows)
+    names.to_csv(TAB / f"cluster_auto_names_{cluster_model}_{run}.csv", index=False)
+
+    # image-level: give every photo its cluster's auto class, compare with per-photo zero-shot
+    y = g["label"].to_numpy()
+    via_cluster = auto_class[g["cluster"].to_numpy()]
+    per_photo = np.array(cls)[(J[g["row"].to_numpy()] @ q.T).argmax(1)]
+    acc = pd.DataFrame([
+        {"method": "cluster then name (auto class of the photo's cluster)", "accuracy": (via_cluster == y).mean()},
+        {"method": "per-photo zero-shot, Jina joint", "accuracy": (per_photo == y).mean()},
+        {"method": "upper bound: majority hand label of the photo's cluster",
+         "accuracy": (names.set_index("cluster").loc[g["cluster"], "hand_majority"].to_numpy() == y).mean()},
+    ])
+    acc.to_csv(TAB / f"cluster_auto_names_accuracy_{cluster_model}_{run}.csv", index=False)
+    match = (names["auto_class"] == names["hand_majority"]).sum()
+    print(names.to_string(index=False, float_format=lambda v: f"{v:.2f}"))
+    print(f"\nauto class = majority hand label in {match} of {k} clusters")
+    print(acc.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+    return names, acc
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--parts", nargs="+", default=["import", "compare", "facets", "search"],
-                    choices=["import", "compare", "facets", "queries", "search"])
+                    choices=["import", "compare", "facets", "queries", "search", "route", "name"])
     ap.add_argument("--search-repo", type=Path, default=ROOT.parent / "artemis-ii-image-search")
     args = ap.parse_args()
     for p in args.parts:
@@ -290,6 +428,10 @@ def main():
             queries_part()
         elif p == "search":
             search_part()
+        elif p == "route":
+            route_part()
+        elif p == "name":
+            name_part()
 
 
 if __name__ == "__main__":
