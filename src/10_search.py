@@ -3,17 +3,18 @@
   import    read the search index (Jina v5 vectors, photo catalog, exposure sequences), check the
             SHA-256 sums in its manifest and align the rows to our ids.csv by NASA ID
               -> embeddings/emb_jina_img.npy    image only (Jina v5 Omni Small)
-                 embeddings/emb_jina_text.npy   annotation text only (Jina v5 Text Small)
                  embeddings/emb_jina_joint.npy  image + annotation encoded together
                  data/processed/search_sequences.csv
   compare   our bursts (06_bursts.py) against the search's exposure sequences
-  facets    per-image fields the search page can filter and group by
-              -> data/processed/search_facets.csv
+  facets    per-image fields the search page can filter and group by (Jina clusters with their
+            automatic names, scene tag, quality flag, exposure sequence, one representative per
+            sequence)   -> data/processed/search_facets.csv
   queries   encode one query per scene class with Jina v5 Text Small, as the search page does
             ("Query: " prefix, last token, L2 norm). Needs torch + transformers and downloads
             about 1.2 GB once, so run it locally.   -> data/processed/jina_queries.npz
+  zeroshot  scene tag per photo from the Jina joint index   -> results/tables/zeroshot_jina_joint.csv
   search    text-to-image retrieval on the hand-labeled images: average precision and
-            precision@10 per class, for SigLIP, CLIP and the three Jina indexes; zero-shot
+            precision@10 per class, for SigLIP, CLIP and the two Jina indexes; zero-shot
             accuracy of each; and on the full collection, how many top-10 results are low-signal
             or repeats of one burst, before and after the facet filters
               -> results/tables/search_eval*.csv, results/search_summary.md
@@ -25,9 +26,9 @@
 
 Usage
   git clone https://github.com/atalaydenknalbant/artemis-ii-image-search ../artemis-ii-image-search
-  python src/10_search.py --parts import compare facets
-  python src/04_cluster.py --models jina_img jina_text jina_joint --k 10
-  python src/10_search.py --parts queries search route name
+  python src/10_search.py --parts import queries zeroshot compare
+  python src/04_cluster.py --models jina_img --k 10
+  python src/10_search.py --parts name facets search route
 """
 
 import argparse
@@ -44,14 +45,9 @@ EMB = PROC / "embeddings"
 TAB = ROOT / "results" / "tables"
 LAB = ROOT / "labels"
 
-INDEXES = {"jina_img": "pixels", "jina_text": "annotations", "jina_joint": "joint"}
+INDEXES = {"jina_img": "pixels", "jina_joint": "joint"}      # the annotation-only index is not used
 QUERY_MODEL = "jinaai/jina-embeddings-v5-text-small-retrieval"
 QUERY_REVISION = "6856e76bb72982e58de0620458a4e8b3614da340"     # pinned in the search's models.lock.json
-CLUSTER_NAMES = {0: "Telephoto lunar surface", 1: "Eclipse: corona and crescents", 2: "Crew and cabin",
-                 3: "Noise and empty frames", 4: "Earthset over lunar limb", 5: "Earth during departure",
-                 6: "Z9 wide-angle sequence", 7: "Faint mixed dark scenes", 8: "Whole Moon from a distance",
-                 9: "Moon disk and limb, mid zoom"}           # clip k10, same as 08_paper.py
-
 
 def prompts():
     import importlib.util
@@ -146,22 +142,42 @@ def compare_part():
 
 
 # ---------------------------------------------------------------- facets
-def facets_part(model="clip", run="k10"):
-    meta = pd.read_csv(PROC / "metadata.csv")[["row", "nasa_id", "quality", "q_sharpness"]]
+def facets_part(model="jina_img", run="k10"):
+    """Per-photo filter fields. Duplicates are removed with the search's exposure sequences (finer
+    than our bursts): each sequence keeps its clearest frame that is not low-signal."""
+    meta = pd.read_csv(PROC / "metadata.csv")[["row", "nasa_id", "quality"]]
     cl = pd.read_csv(TAB / f"clusters_{model}_{run}.csv")[["row", "kmeans"]]
-    zs = pd.read_csv(TAB / "zeroshot_siglip.csv")[["row", "zs_pred"]]
-    b = pd.read_csv(PROC / "bursts.csv")[["row", "burst_id", "burst_size"]]
-    df = meta.merge(cl, on="row").merge(zs, on="row").merge(b, on="row")
-    df["cluster_name"] = df["kmeans"].map(CLUSTER_NAMES) if (model, run) == ("clip", "k10") else df["kmeans"].astype(str)
+    zs = pd.read_csv(TAB / "zeroshot_jina_joint.csv")[["row", "zs_pred"]]
+    seq = pd.read_csv(PROC / "search_sequences.csv")[["nasa_id", "sequence_id", "clarity"]]
+    df = meta.merge(cl, on="row").merge(zs, on="row").merge(seq, on="nasa_id", how="left")
+    names_file = TAB / f"cluster_auto_names_{model}_{run}.csv"
+    names = pd.read_csv(names_file).set_index("cluster")["auto_name"] if names_file.exists() else {}
+    df["cluster_name"] = df["kmeans"].map(names).fillna(df["kmeans"].astype(str))
     df = df.rename(columns={"kmeans": "cluster", "zs_pred": "scene"})
-    # one representative per burst: the sharpest frame that is not low-signal
-    df["rank"] = df["q_sharpness"] + np.where(df["quality"] != "low_signal", 1e6, 0)
-    best = df[df["burst_id"] >= 0].sort_values("rank").groupby("burst_id").tail(1)["row"]
-    df["burst_representative"] = (df["burst_id"] < 0) | df["row"].isin(best)
-    cols = ["nasa_id", "cluster", "cluster_name", "scene", "quality", "burst_id", "burst_size", "burst_representative"]
+    df["rank"] = df["clarity"].fillna(0) + np.where(df["quality"] != "low_signal", 1e6, 0)
+    best = df[df["sequence_id"].notna()].sort_values("rank").groupby("sequence_id").tail(1)["row"]
+    df["representative"] = df["sequence_id"].isna() | df["row"].isin(best)
+    df["sequence_id"] = df["sequence_id"].astype("Int64")
+    cols = ["nasa_id", "cluster", "cluster_name", "scene", "quality", "sequence_id", "representative"]
     df[cols].to_csv(PROC / "search_facets.csv", index=False)
-    print(f"search_facets.csv: {len(df)} images, {df['burst_representative'].sum()} after burst dedup, "
+    print(f"search_facets.csv: {len(df)} images, {df['representative'].sum()} after sequence dedup, "
           f"{(df['quality'] == 'low_signal').sum()} flagged low-signal")
+
+
+# ---------------------------------------------------------------- zero-shot tags from Jina joint
+def zeroshot_part():
+    """Scene tag per photo = class query closest to its joint vector; same file format as
+    05_mine.py --parts zeroshot, so 05/08 can use --scene-source zeroshot_jina_joint."""
+    cls = list(prompts())
+    q = np.load(PROC / "jina_queries.npz")
+    assert list(q["classes"]) == cls
+    S = np.load(EMB / "emb_jina_joint.npy") @ q["queries"].T
+    ids = pd.read_csv(EMB / "ids.csv")
+    out = pd.DataFrame({"row": np.arange(len(S)), "nasa_id": ids["nasa_id"], "zs_pred": np.array(cls)[S.argmax(1)]})
+    for j, c in enumerate(cls):
+        out[f"sim_{c}"] = S[:, j].round(4)
+    out.to_csv(TAB / "zeroshot_jina_joint.csv", index=False)
+    print("zeroshot_jina_joint.csv:", out["zs_pred"].value_counts().to_dict())
 
 
 # ---------------------------------------------------------------- queries
@@ -246,17 +262,17 @@ def search_part(n_boot=1000):
                         "zero_shot_acc": acc})
 
         # full collection: what a user sees in the top 10 for each class query
-        keep = (facets["quality"] != "low_signal") & facets["burst_representative"]   # "dark" kept: eclipses are dark
+        keep = (facets["quality"] != "low_signal") & facets["representative"]   # "dark" kept: eclipses are dark
         for j, c in enumerate(cls):
             if c == "junk":
                 continue
             for mode, mask in (("raw", np.ones(len(S), bool)), ("filtered", keep.to_numpy())):
                 idx = np.where(mask)[0][np.argsort(-S[mask, j])[:10]]
                 top = facets.iloc[idx]
-                bursts = top.loc[top["burst_id"] >= 0, "burst_id"]
+                seqs = top["sequence_id"].dropna()
                 full.append({"method": m, "class": c, "mode": mode,
                              "low_signal_in_top10": (top["quality"] == "low_signal").sum(),
-                             "distinct_shots_in_top10": bursts.nunique() + (top["burst_id"] < 0).sum()})
+                             "distinct_shots_in_top10": seqs.nunique() + top["sequence_id"].isna().sum()})
 
     pc, ov, fu = pd.DataFrame(per_class), pd.DataFrame(overall), pd.DataFrame(full)
     pc.to_csv(TAB / "search_eval_per_class.csv", index=False)
@@ -271,7 +287,7 @@ def search_part(n_boot=1000):
              "## Per class (AP)", "",
              pc.pivot(index="class", columns="method", values="AP").to_markdown(floatfmt=".3f"), "",
              "## Full collection, top 10 per class query (mean over 7 classes)", "",
-             "raw = plain ranking; filtered = low-signal frames removed and one frame per burst.", "",
+             "raw = plain ranking; filtered = low-signal frames removed and one frame per exposure sequence.", "",
              fsum.to_markdown(index=False, floatfmt=".1f")]
     (ROOT / "results" / "search_summary.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -384,7 +400,8 @@ def name_part(cluster_model="jina_img", run="k10", n_tags=3):
     for c in range(k):
         h = g[g["cluster"] == c]["label"]
         rows.append({"cluster": c, "size": int((lab == c).sum()),
-                     "auto_name": ", ".join(tfidf[c].sort_values(ascending=False).index[:n_tags]),
+                     "auto_name": ", ".join(tfidf[c].round(6).reset_index().sort_values([c, "index"], ascending=[False, True])
+                                             ["index"].iloc[:n_tags]),   # ties broken alphabetically
                      "auto_class": auto_class[c],
                      "hand_majority": h.mode().iloc[0] if len(h) else "",
                      "hand_majority_share": h.value_counts(normalize=True).iloc[0] if len(h) else np.nan,
@@ -413,7 +430,7 @@ def name_part(cluster_model="jina_img", run="k10", n_tags=3):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--parts", nargs="+", default=["import", "compare", "facets", "search"],
-                    choices=["import", "compare", "facets", "queries", "search", "route", "name"])
+                    choices=["import", "compare", "facets", "queries", "zeroshot", "search", "route", "name"])
     ap.add_argument("--search-repo", type=Path, default=ROOT.parent / "artemis-ii-image-search")
     args = ap.parse_args()
     for p in args.parts:
@@ -426,6 +443,8 @@ def main():
             facets_part()
         elif p == "queries":
             queries_part()
+        elif p == "zeroshot":
+            zeroshot_part()
         elif p == "search":
             search_part()
         elif p == "route":

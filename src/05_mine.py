@@ -5,7 +5,7 @@ Three parts, each can run on its own:
   zeroshot   zero-shot scene tags from SigLIP / CLIP text prompts (needs torch + transformers)
   rules      association rules (Apriori, own implementation) on scene + camera-setting items
 
-The "scene=" items in the rules come from zero-shot SigLIP by default (65% accurate against the
+The "scene=" items in the rules come from Jina joint zero-shot tags by default (65% accurate against the
 hand labels, vs 62% for the colleague's LLM tags); --scene-source suggested uses the LLM tags.
 
 Inputs
@@ -265,10 +265,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--parts", nargs="+", default=["profile", "rules"],
                     choices=["profile", "zeroshot", "rules"])
-    ap.add_argument("--model", default="siglip", help="which clustering to profile / mine")
+    ap.add_argument("--model", default="jina_img", help="which clustering to profile / mine")
     ap.add_argument("--run", default="k10", help="clustering run name from 04_cluster.py, e.g. k10, auto, k10_nolow")
-    ap.add_argument("--scene-source", default="zeroshot_siglip",
-                    choices=["zeroshot_siglip", "zeroshot_clip", "suggested"],
+    ap.add_argument("--scene-source", default="zeroshot_jina_joint",
+                    choices=["zeroshot_jina_joint", "zeroshot_siglip", "zeroshot_clip", "suggested"],
                     help="where the scene= items in the rules come from")
     ap.add_argument("--min-support", type=float, default=0.02)
     ap.add_argument("--min-confidence", type=float, default=0.6)

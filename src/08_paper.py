@@ -16,8 +16,8 @@ Outputs in results/paper/
 (.tex tables use booktabs: \\usepackage{booktabs})
 
 Usage
-  python src/08_paper.py                      # CLIP k10
-  python src/08_paper.py --model siglip --run k10   (then edit NAMES for that run)
+  python src/08_paper.py                      # Jina image k10
+  python src/08_paper.py --model clip --run k10 --scene-source siglip   (earlier CLIP version)
 """
 
 import argparse
@@ -38,6 +38,19 @@ DOCS = ROOT / "docs" / "figures"      # PNG copies for the README (committed to 
 # Human names for CLIP k10 clusters, from the thumbnail grids + camera profiles.
 # k-means is seeded, so the numbering is stable as long as embeddings and k stay the same.
 NAMES = {
+    # short figure labels, based on the automatic names (10_search.py --parts name) and the cluster profiles
+    ("jina_img", "k10"): {          # ids from 04_cluster.py: 0 = largest cluster
+        0: "Telephoto lunar terrain",
+        1: "Gibbous Moon and maria",
+        2: "Moon edge, wide angle",
+        3: "Crescent Earth",
+        4: "Eclipse, wide angle",
+        5: "Star fields and specks",
+        6: "Eclipse: Sun and glow",
+        7: "Earth during departure",
+        8: "Noise and faint frames",
+        9: "Crew and cabin",
+    },
     ("clip", "k10"): {
         0: "Telephoto lunar surface",
         1: "Eclipse: corona and crescents",
@@ -50,6 +63,13 @@ NAMES = {
         8: "Whole Moon from a distance",
         9: "Moon disk and limb, mid zoom",
     },
+}
+
+# dominant zero-shot tag(s) each named cluster must have; guards against renumbered clusters
+EXPECTED_TAG = {
+    ("jina_img", "k10"): {0: {"moon_closeup"}, 1: {"moon_closeup", "moon_disk"}, 2: {"moon_limb_terminator"},
+                          3: {"earth"}, 4: {"eclipse"}, 5: {"eclipse", "star_field"}, 6: {"eclipse"},
+                          7: {"earth"}, 8: {"junk"}, 9: {"cabin_crew"}},
 }
 
 COL1, COL2 = 3.5, 7.16   # IEEE column / page width in inches
@@ -175,8 +195,8 @@ def fig_timeline(plt, df, names):
 # ---------------------------------------------------------------- tables
 def table_clustering():
     ev = pd.read_csv(TAB / "eval_clustering.csv")
-    ev = ev[ev.run.str.match(r"^(siglip|clip|dinov2)_k\d+$")].copy()
-    ev["model"] = ev.run.str.split("_").str[0].map({"siglip": "SigLIP", "clip": "CLIP", "dinov2": "DINOv2"})
+    ev = ev[ev.run.str.match(r"^(jina_img|siglip|clip|dinov2|handcrafted)_k\d+$")].copy()
+    ev["model"] = ev.run.str.rsplit("_", n=1).str[0].map({"jina_img": "Jina v5 image", "siglip": "SigLIP", "clip": "CLIP", "dinov2": "DINOv2", "handcrafted": "Hand-crafted"})
     sil = []
     for f in TAB.glob("clustering_overview_k*.csv"):
         o = pd.read_csv(f)
@@ -206,7 +226,7 @@ def table_clusters(df, names):
                      "Low signal (%)": round(100 * (d.quality == "low_signal").mean())})
     t = pd.DataFrame(rows)
     to_latex(t, OUT / "table_clusters.tex",
-             "Named clusters (CLIP, k=10) with median camera settings and dominant zero-shot tag.",
+             "Named clusters (Jina v5 image, k=10) with median camera settings and dominant zero-shot tag.",
              "tab:clusters", "rlrrrrlrr")
     return t
 
@@ -230,7 +250,7 @@ def table_rules(model, run, top=8):
                       "Camera setting": r.consequent.map(lambda c: ", ".join(pretty(i) for i in c.split("&"))),
                       "Supp.": r.support.round(3), "Conf.": r.confidence.round(2), "Lift": r.lift.round(2)})
     to_latex(t, OUT / "table_rules.tex",
-             "Top scene $\\rightarrow$ camera-setting association rules (scene from zero-shot SigLIP).",
+             "Top scene $\\rightarrow$ camera-setting association rules (scene from Jina joint zero-shot).",
              "tab:rules", "llrrr")
     return t
 
@@ -251,9 +271,9 @@ def table_tagging():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="clip")
+    ap.add_argument("--model", default="jina_img")
     ap.add_argument("--run", default="k10")
-    ap.add_argument("--scene-source", default="siglip", help="zero-shot tags used in tables")
+    ap.add_argument("--scene-source", default="jina_joint", help="zero-shot tags used in tables")
     args = ap.parse_args()
     names = NAMES.get((args.model, args.run))
     if names is None:
@@ -262,6 +282,12 @@ def main():
     plt = setup_mpl()
 
     df = load(args.model, args.run, args.scene_source)
+    expected = EXPECTED_TAG.get((args.model, args.run), {})
+    top = df.groupby("kmeans")["zs_pred"].agg(lambda s: s.value_counts().index[0])
+    wrong = {c: (names[c], top[c]) for c, tags in expected.items() if top.get(c) not in tags}
+    if wrong:
+        raise SystemExit("Cluster names do not match the clusters (renumbered?): "
+                         + "; ".join(f"{c} '{n}' has dominant tag {t}" for c, (n, t) in wrong.items()))
     pd.DataFrame({"kmeans": list(names), "name": list(names.values())}).to_csv(
         TAB / f"cluster_names_{args.model}_{args.run}.csv", index=False)
 

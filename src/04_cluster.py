@@ -11,7 +11,7 @@ Every run has a name, so runs never overwrite each other:
   "auto" (k chosen by silhouette) or "k<k>" (fixed k), plus "_nolow" with --exclude-low-signal.
 
 Outputs (<run> = auto, k10, k10_nolow, ...)
-  results/tables/clusters_<model>_<run>.csv         one row per image: kmeans, hdbscan, x, y
+  results/tables/clusters_<model>_<run>.csv         one row per image: kmeans (0 = largest), hdbscan, x, y
   results/tables/cluster_summary_<model>_<run>.csv  per k-means cluster: size, weak-label mix, quality mix
   results/tables/clustering_overview_<run>.csv      one row per model: k, silhouette, HDBSCAN stats
   results/figures/silhouette_<model>.png (auto runs), map_<model>_<run>.png
@@ -44,6 +44,13 @@ try:
     import umap  # umap-learn
 except ImportError:
     umap = None
+
+
+def by_size(labels):
+    """Renumber clusters from largest (0) to smallest, so cluster ids, and the names attached to
+    them, do not depend on the scikit-learn version or platform."""
+    order = pd.Series(labels).value_counts(sort=True).index          # largest first
+    return pd.Series(labels).map({old: new for new, old in enumerate(order)}).to_numpy()
 
 
 def reduce(X, n, purpose):
@@ -163,7 +170,7 @@ def main():
         else:
             best, scores = choose_k(Z, args.kmin, args.kmax)
             plot_silhouette(scores, best, name + nolow)
-        km = KMeans(best, n_init=10, random_state=SEED).fit_predict(Z)
+        km = by_size(KMeans(best, n_init=10, random_state=SEED).fit_predict(Z))
         sil = silhouette_score(Z, km, sample_size=min(4000, len(Z)), random_state=SEED)
 
         # UMAP / t-SNE do not depend on k: compute once per model and reuse across runs

@@ -98,7 +98,7 @@ def main():
     rows.append(classification_row("weak labels (colleague LLM annotations)", gt.label, gt.suggested_class, labels, w))
     save_confusion("weak_labels", gt.label, gt.suggested_class, labels)
 
-    for model in ["siglip", "clip"]:
+    for model in ["jina_joint", "siglip", "clip"]:
         f = TAB / f"zeroshot_{model}.csv"
         if f.exists():
             d = gt.merge(pd.read_csv(f)[["row", "zs_pred"]], on="row")
@@ -109,7 +109,7 @@ def main():
     keep = counts[counts >= 5].index           # stratified 5-fold needs >= 5 per class
     sup = gt[gt["label"].isin(keep)]
     dropped = sorted(set(labels) - set(keep))
-    for model in ["siglip", "clip", "dinov2"]:
+    for model in ["jina_img", "siglip", "clip", "dinov2"]:
         f = PROC / "embeddings" / f"emb_{model}.npy"
         if not f.exists():
             continue
